@@ -1,0 +1,136 @@
+version: '3.8'
+
+services:
+  # TiDB Database
+  tidb:
+    image: pingcap/tidb:latest
+    container_name: fullstack-tidb
+    ports:
+      - "4000:4000"
+      - "10080:10080"
+    environment:
+      - TZ=UTC
+    command: ["tidb-server", "--store=tikv", "--path=pd:2379"]
+    depends_on:
+      - pd
+      - tikv
+    networks:
+      - fullstack-network
+
+  # PD (Placement Driver)
+  pd:
+    image: pingcap/pd:latest
+    container_name: fullstack-pd
+    ports:
+      - "2379:2379"
+      - "2380:2380"
+    command: ["pd-server", "--name=pd", "--client-urls=http://0.0.0.0:2379", "--peer-urls=http://0.0.0.0:2380", "--initial-cluster=pd=http://0.0.0.0:2380"]
+    networks:
+      - fullstack-network
+
+  # TiKV (Storage)
+  tikv:
+    image: pingcap/tikv:latest
+    container_name: fullstack-tikv
+    ports:
+      - "20160:20160"
+    command: ["tikv-server", "--addr=0.0.0.0:20160", "--pd-endpoints=pd:2379"]
+    depends_on:
+      - pd
+    networks:
+      - fullstack-network
+
+  # Zookeeper for Kafka
+  zookeeper:
+    image: confluentinc/cp-zookeeper:latest
+    container_name: fullstack-zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    ports:
+      - "2181:2181"
+    networks:
+      - fullstack-network
+
+  # Kafka
+  kafka:
+    image: confluentinc/cp-kafka:latest
+    container_name: fullstack-kafka
+    depends_on:
+      - zookeeper
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'true'
+    networks:
+      - fullstack-network
+
+  # Backend API
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: fullstack-backend
+    ports:
+      - "3001:3001"
+    environment:
+      - NODE_ENV=production
+      - PORT=3001
+      - DB_HOST=tidb
+      - DB_PORT=4000
+      - DB_USER=root
+      - DB_PASSWORD=
+      - DB_NAME=fullstack_app
+      - JWT_SECRET=your-super-secret-jwt-key-change-this-in-production
+      - KAFKA_BROKER=kafka:9092
+      - FRONTEND_URL=http://localhost:3000
+    depends_on:
+      - tidb
+      - kafka
+    volumes:
+      - ./backend/logs:/app/logs
+    networks:
+      - fullstack-network
+    restart: unless-stopped
+
+  # Frontend React App
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: fullstack-frontend
+    ports:
+      - "3000:3000"
+    environment:
+      - REACT_APP_API_URL=http://localhost:3001
+    depends_on:
+      - backend
+    networks:
+      - fullstack-network
+    restart: unless-stopped
+
+  # Kafka Consumer
+  consumer:
+    build:
+      context: ./kafka-consumer
+      dockerfile: Dockerfile
+    container_name: fullstack-consumer
+    environment:
+      - NODE_ENV=production
+      - KAFKA_BROKER=kafka:9092
+    depends_on:
+      - kafka
+      - backend
+    volumes:
+      - ./kafka-consumer/logs:/app/logs
+    networks:
+      - fullstack-network
+    restart: unless-stopped
+
+networks:
+  fullstack-network:
+    driver: bridge 
